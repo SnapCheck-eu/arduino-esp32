@@ -54,7 +54,7 @@ void ssl_init(sslclient_context *ssl_client)
 }
 
 
-int start_ssl_client(sslclient_context *ssl_client, const IPAddress& ip, uint32_t port, const char* hostname, int timeout, const char *rootCABuff, bool useRootCABundle, const char *cli_cert, const char *cli_key, const char *pskIdent, const char *psKey, bool insecure, const char **alpn_protos)
+int start_ssl_client(sslclient_context *ssl_client, const IPAddress& ip, uint32_t port, const char* hostname, int timeout, const char *rootCABuff, bool useRootCABundle, const char *cli_cert, const char *cli_key, const char *pskIdent, const char *psKey, bool insecure, const char **alpn_protos, bool use_proxy, const char *proxy_auth_header)
 {
     char buf[512];
     int ret, flags;
@@ -130,6 +130,24 @@ int start_ssl_client(sslclient_context *ssl_client, const IPAddress& ip, uint32_
             lwip_close(ssl_client->socket);
             ssl_client->socket = -1;
             return -1;
+        }
+    }
+
+    if (use_proxy) {
+        char connect_req[256];
+        if (proxy_auth_header) {
+            sprintf(connect_req, "CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\nProxy-authorization: Basic %s\r\nProxy-Connection: Keep-Alive\r\n\r\n", hostname, 443, hostname, 443, proxy_auth_header);
+        } else {
+            sprintf(connect_req, "CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\nProxy-Connection: Keep-Alive\r\n\r\n", hostname, 443, hostname, 443);
+        }
+        log_i("Sending CONNECT request: '%s', length %d", connect_req, strlen(connect_req));
+        res = write(ssl_client->socket, connect_req, strlen(connect_req));
+        log_i("CONNECT request written %d bytes", res);
+        res = -1;
+        while (res <= 0) {
+            res = read(ssl_client->socket, buf, 512);
+            buf[res] = 0;
+            log_i("CONNECT request returned %d bytes: '%s'", res, buf);
         }
     }
 

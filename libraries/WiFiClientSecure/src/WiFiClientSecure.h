@@ -41,6 +41,10 @@ protected:
     const char *_psKey; // key in hex for PSK cipher suites
     const char **_alpn_protos;
     bool _use_ca_bundle;
+    const char *_proxy_host;
+    int _proxy_port;
+    const char *_proxy_user;
+    const char *_proxy_pass;
 
 public:
     WiFiClientSecure *next;
@@ -57,6 +61,7 @@ public:
     int connect(const char *host, uint16_t port, const char *pskIdent, const char *psKey);
     int connect(IPAddress ip, uint16_t port, const char *host, const char *CA_cert, const char *cert, const char *private_key);
     int peek();
+    void useProxy(const char *proxy_host, int proxy_port, const char *proxy_user, const char *proxy_pass);
     size_t write(uint8_t data);
     size_t write(const uint8_t *buf, size_t size);
     int available();

@@ -28,6 +28,55 @@
 #undef write
 #undef read
 
+static const char b64chars[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+size_t b64_encoded_size(size_t inlen) {
+  size_t ret;
+
+  ret = inlen;
+  if (inlen % 3 != 0)
+    ret += 3 - (inlen % 3);
+  ret /= 3;
+  ret *= 4;
+
+  return ret;
+}
+
+void b64_encode(const unsigned char *in, size_t len, char *out) {
+  size_t elen;
+  size_t i;
+  size_t j;
+  size_t v;
+
+  if (in == NULL || len == 0)
+    return;
+
+  elen = b64_encoded_size(len);
+  out[elen] = '\0';
+
+  for (i = 0, j = 0; i < len; i += 3, j += 4) {
+    v = in[i];
+    v = i + 1 < len ? v << 8 | in[i + 1] : v << 8;
+    v = i + 2 < len ? v << 8 | in[i + 2] : v << 8;
+
+    out[j] = b64chars[(v >> 18) & 0x3F];
+    out[j + 1] = b64chars[(v >> 12) & 0x3F];
+    if (i + 1 < len) {
+      out[j + 2] = b64chars[(v >> 6) & 0x3F];
+    } else {
+      out[j + 2] = '=';
+    }
+    if (i + 2 < len) {
+      out[j + 3] = b64chars[v & 0x3F];
+    } else {
+      out[j + 3] = '=';
+    }
+  }
+
+  return;
+}
+
 
 WiFiClientSecure::WiFiClientSecure()
 {
@@ -47,6 +96,10 @@ WiFiClientSecure::WiFiClientSecure()
     next = NULL;
     _alpn_protos = NULL;
     _use_ca_bundle = false;
+    _proxy_host = NULL;
+    _proxy_port = 0;
+    _proxy_user = NULL;
+    _proxy_pass = NULL;
 }
 
 
@@ -71,6 +124,10 @@ WiFiClientSecure::WiFiClientSecure(int sock)
     _psKey = NULL;
     next = NULL;
     _alpn_protos = NULL;
+    _proxy_host = NULL;
+    _proxy_port = 0;
+    _proxy_user = NULL;
+    _proxy_pass = NULL;
 }
 
 WiFiClientSecure::~WiFiClientSecure()
@@ -138,7 +195,33 @@ int WiFiClientSecure::connect(const char *host, uint16_t port, const char *CA_ce
 
 int WiFiClientSecure::connect(IPAddress ip, uint16_t port, const char *host, const char *CA_cert, const char *cert, const char *private_key)
 {
-    int ret = start_ssl_client(sslclient, ip, port, host, _timeout, CA_cert, _use_ca_bundle, cert, private_key, NULL, NULL, _use_insecure, _alpn_protos);
+    bool use_proxy = false;
+    IPAddress proxy_ip;
+    if (_proxy_host) {
+        log_i("proxy host: %s", _proxy_host);
+        use_proxy = true;
+        if (!WiFi.hostByName(_proxy_host, proxy_ip)) {
+            return 0;
+        }
+    }
+
+    char *proxy_auth_header = NULL;
+    if (_proxy_user) {
+        String pass = String(_proxy_user) + ":" + _proxy_pass;
+        int encoded_len = b64_encoded_size(pass.length());
+        proxy_auth_header = (char *)malloc(encoded_len);
+        b64_encode((const unsigned char *)pass.c_str(), pass.length(), proxy_auth_header);
+        Serial.println(proxy_auth_header);
+    }
+
+    int ret;
+    if (use_proxy) {
+        log_i("starting ssl client with proxy");
+        ret = start_ssl_client(sslclient, proxy_ip, _proxy_port, host, _timeout, CA_cert, _use_ca_bundle, cert, private_key, NULL, NULL, _use_insecure, _alpn_protos, use_proxy, proxy_auth_header);
+    } else {
+        log_i("starting ssl client without proxy");
+        ret = start_ssl_client(sslclient, ip, port, host, _timeout, CA_cert, _use_ca_bundle, cert, private_key, NULL, NULL, _use_insecure, _alpn_protos, use_proxy, proxy_auth_header);
+    }
     _lastError = ret;
     if (ret < 0) {
         log_e("start_ssl_client: %d", ret);
@@ -160,7 +243,32 @@ int WiFiClientSecure::connect(const char *host, uint16_t port, const char *pskId
     if (!WiFi.hostByName(host, address))
         return 0;
 
-    int ret = start_ssl_client(sslclient, address, port, host, _timeout, NULL, false, NULL, NULL, pskIdent, psKey, _use_insecure, _alpn_protos);
+    bool use_proxy = false;
+    IPAddress proxy_ip;
+    if (_proxy_host) {
+        use_proxy = true;
+        if (!WiFi.hostByName(_proxy_host, proxy_ip)) {
+            return 0;
+        }
+    }
+
+    char *proxy_auth_header = NULL;
+    if (_proxy_user) {
+        String pass = String(_proxy_user) + ":" + _proxy_pass;
+        int encoded_len = b64_encoded_size(pass.length());
+        proxy_auth_header = (char *)malloc(encoded_len);
+        b64_encode((const unsigned char *)pass.c_str(), pass.length(), proxy_auth_header);
+        Serial.println(proxy_auth_header);
+    }
+
+    int ret;
+    if (use_proxy) {
+        log_i("starting ssl client with proxy");
+        ret = start_ssl_client(sslclient, proxy_ip, _proxy_port, host, _timeout, NULL, false, NULL, NULL, pskIdent, psKey, _use_insecure, _alpn_protos, use_proxy, proxy_auth_header);
+    } else {
+        log_i("starting ssl client without proxy");
+        ret = start_ssl_client(sslclient, address, port, host, _timeout, NULL, false, NULL, NULL, pskIdent, psKey, _use_insecure, _alpn_protos, use_proxy, proxy_auth_header);
+    }
     _lastError = ret;
     if (ret < 0) {
         log_e("start_ssl_client: %d", ret);
@@ -177,6 +285,13 @@ int WiFiClientSecure::peek(){
     }
     _peek = timedRead();
     return _peek;
+}
+
+void WiFiClientSecure::useProxy(const char *proxy_host, int proxy_port, const char *proxy_user, const char *proxy_pass) {
+    _proxy_host = proxy_host;
+    _proxy_port = proxy_port;
+    _proxy_user = proxy_user;
+    _proxy_pass = proxy_pass;
 }
 
 size_t WiFiClientSecure::write(uint8_t data)
